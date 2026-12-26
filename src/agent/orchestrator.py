@@ -175,7 +175,7 @@ def _standalone_shift(question: str) -> Optional[str]:
         r"tej|tego|ten|ta|to|tamten|tamta|tamto|niej|niego|nim|"
         r"on|ona|jego|jej|ich|"
         r"this|that|those|it|same|"
-        r"wsp[oó][lł]autor|co-?author|"
+        r"wsp[oó][lł]autor\w*|co-?authors?|"
         r"autor(?:zy|ów|a)?|"
         r"prac[aęy]|publikacj"
         r")\b",
@@ -206,7 +206,7 @@ def _looks_like_followup(question: str) -> bool:
 def _looks_off_topic(q: str) -> bool:
     """Questions that are not about the publication collection."""
     if re.search(
-        r"\b(publikac|paper|papers|autor|author|kierunk|topic|abstrakt|doi|temat)\b",
+        r"\b(publikac\w*|paper|papers|autor\w*|author|kierunk\w*|topic|abstrakt|doi|temat\w*)\b",
         q,
     ):
         return False

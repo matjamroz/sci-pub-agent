@@ -68,13 +68,22 @@ def _delta(content):
 def llm(monkeypatch):
     FakeOpenAI.instances = []
     monkeypatch.setattr(client_mod, "OpenAI", FakeOpenAI)
-    return LLMClient(base_url="http://x/v1", api_key="k", model="m", temperature=0.5)
+    return LLMClient(
+        base_url="http://localhost:11434/v1",
+        api_key="ollama",
+        model="m",
+        temperature=0.5,
+    )
 
 
 class TestLLMClient:
     def test_constructor_uses_arguments(self, llm):
         api = FakeOpenAI.instances[0]
-        assert (api.base_url, api.api_key, api.timeout) == ("http://x/v1", "k", 90.0)
+        assert (api.base_url, api.api_key, api.timeout) == (
+            "http://localhost:11434/v1",
+            "ollama",
+            300.0,
+        )
         assert llm.model == "m"
         assert llm.temperature == 0.5
 
@@ -100,7 +109,8 @@ class TestLLMClient:
 
     def test_chat_overrides(self, llm):
         llm.client.completions.response = _message(None)
-        assert llm.chat([], temperature=0.0, max_tokens=7) == ""
+        with pytest.raises(RuntimeError, match="pusta odpowiedź"):
+            llm.chat([], temperature=0.0, max_tokens=7)
         call = llm.client.completions.calls[0]
         assert call["temperature"] == 0.0
         assert call["max_tokens"] == 7

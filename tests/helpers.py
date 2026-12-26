@@ -19,17 +19,27 @@ class FakeLLM:
         self.chat_calls: list[dict[str, Any]] = []
         self.stream_calls: list[dict[str, Any]] = []
 
-    def chat(self, messages, temperature=None, max_tokens=None):
+    def chat(self, messages, temperature=None, max_tokens=None, **kwargs):
         self.chat_calls.append(
-            {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+            {
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                **kwargs,
+            }
         )
         if self.error:
             raise self.error
         return self.reply
 
-    def chat_stream(self, messages, temperature=None, max_tokens=None):
+    def chat_stream(self, messages, temperature=None, max_tokens=None, **kwargs):
         self.stream_calls.append(
-            {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+            {
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                **kwargs,
+            }
         )
         if self.error:
             raise self.error

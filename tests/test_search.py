@@ -103,4 +103,5 @@ def test_search_uses_words_field_and_reranker(tmp_path):
         use_field=False,
         embedding=np.zeros(4, dtype=np.float32),
     )
-    assert without[0]["metadata"]["object_id"] == "soc"
+    # RRF łączy dense z BM25 — „leczenie cukrzycy” podbija med mimo gorszego wektora.
+    assert without[0]["metadata"]["object_id"] == "med"
