@@ -5,6 +5,7 @@ import queue
 import threading
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -29,10 +30,12 @@ def _warm_search() -> None:
         embed_texts(["warmup"])
         # Load the language model at the context size used for answers,
         # so the first question is not the one that reloads it.
-        rt.agent.llm.chat(
-            [{"role": "user", "content": "ok"}],
-            max_tokens=1,
-        )
+        base = get_settings().llm_base_url
+        if "trycloudflare" not in base and "openrouter" not in base:
+            rt.agent.llm.chat(
+                [{"role": "user", "content": "ok"}],
+                max_tokens=1,
+            )
     except Exception:
         return
 
@@ -78,6 +81,7 @@ def health() -> dict[str, Any]:
         directions = rt.store.count_directions()
     except Exception as exc:
         return {"status": "degraded", "error": str(exc)}
+    llm_host = urlparse(settings.llm_base_url).netloc
     return {
         "status": "ok",
         "publications": n,
@@ -85,6 +89,8 @@ def health() -> dict[str, Any]:
         "trend_year_span": trend_span,
         "directions": directions,
         "llm_model": settings.llm_model,
+        "llm_endpoint": llm_host,
+        "llm_synthesis": settings.llm_synthesis,
         "embedding_model": settings.embedding_model,
     }
 

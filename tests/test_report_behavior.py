@@ -140,7 +140,6 @@ def test_answer_prompt_skips_the_previous_essay():
     assert "Witaj ponownie" not in blob
     assert "historia matematyki jest fascynująca" not in blob
     assert "[10] Tytuł 10" in blob
-    assert "abstrakt" not in blob
 
 
 def test_answer_that_ignores_sources_is_replaced_with_titles():

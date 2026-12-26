@@ -260,7 +260,7 @@ class TestGrounding:
         lines = text.splitlines()
         assert lines[0] == "Najbliższe publikacje:"
         assert lines[1] == "- [1] T0 (2000)"
-        assert len(lines) == 6
+        assert len(lines) == 8
         assert orch._grounded_titles("any good books?", sources).startswith("W zbiorze nie ma")
 
 

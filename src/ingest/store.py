@@ -349,9 +349,10 @@ class MetadataStore:
 
         The vector collection stays as it is. Later calls return immediately.
         """
-        if self._meta("fts_ready") != "1":
+        # fts_ready_v2 = indeks FTS z kolumną abstract (pełne wyszukiwanie słowne).
+        if self._meta("fts_ready_v2") != "1":
             self._build_fts()
-            self._set_meta("fts_ready", "1")
+            self._set_meta("fts_ready_v2", "1")
         if self._meta("fields_ready") != "1":
             self._load_fields(assignments_path)
             self._set_meta("fields_ready", "1")
@@ -372,6 +373,11 @@ class MetadataStore:
         )
         self._conn.commit()
 
+    def rebuild_lexical_index(self) -> None:
+        """Przebuduj FTS (tytuł + słowa kluczowe + abstrakt). Bez re-embedingu Chroma."""
+        self._build_fts()
+        self._set_meta("fts_ready_v2", "1")
+
     def _build_fts(self) -> None:
         self._conn.execute("DROP TABLE IF EXISTS publications_fts")
         self._conn.execute(
@@ -380,35 +386,43 @@ class MetadataStore:
                 object_id UNINDEXED,
                 title,
                 keywords,
+                abstract,
                 tokenize = 'unicode61 remove_diacritics 2'
             )
             """
         )
         cursor = self._conn.execute(
-            "SELECT object_id, title, keywords FROM publications"
+            "SELECT object_id, title, keywords, abstract FROM publications"
         )
-        pending: list[tuple[str, str, str]] = []
+        pending: list[tuple[str, str, str, str]] = []
         inserted = 0
         while True:
             rows = cursor.fetchmany(2000)
             if not rows:
                 break
             pending.extend(
-                (row["object_id"], row["title"] or "", row["keywords"] or "")
+                (
+                    row["object_id"],
+                    row["title"] or "",
+                    row["keywords"] or "",
+                    row["abstract"] or "",
+                )
                 for row in rows
             )
-            if len(pending) >= 10000:
+            if len(pending) >= 5000:
                 self._conn.executemany(
-                    "INSERT INTO publications_fts(object_id, title, keywords) VALUES (?, ?, ?)",
+                    "INSERT INTO publications_fts(object_id, title, keywords, abstract) "
+                    "VALUES (?, ?, ?, ?)",
                     pending,
                 )
                 self._conn.commit()
                 inserted += len(pending)
                 pending.clear()
-                print(f"  indeks słów {inserted}", flush=True)
+                print(f"  indeks FTS {inserted}", flush=True)
         if pending:
             self._conn.executemany(
-                "INSERT INTO publications_fts(object_id, title, keywords) VALUES (?, ?, ?)",
+                "INSERT INTO publications_fts(object_id, title, keywords, abstract) "
+                "VALUES (?, ?, ?, ?)",
                 pending,
             )
             self._conn.commit()
@@ -506,7 +520,7 @@ class MetadataStore:
             row["object_id"]: row
             for row in self._conn.execute(
                 f"""
-                SELECT object_id, title, year, doi, keywords, substr(abstract, 1, 600) AS snippet
+                SELECT object_id, title, year, doi, keywords, abstract
                 FROM publications
                 WHERE object_id IN ({marks})
                 """,
@@ -518,12 +532,13 @@ class MetadataStore:
             detail = details.get(row["object_id"])
             if detail is None:
                 continue
+            abstract = (detail["abstract"] or "").strip()
             text = "\n\n".join(
                 part
                 for part in (
                     detail["title"] or "",
                     detail["keywords"] or "",
-                    detail["snippet"] or "",
+                    abstract,
                 )
                 if part
             )

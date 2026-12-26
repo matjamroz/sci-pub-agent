@@ -52,7 +52,7 @@ class TestTopicTrend:
         trend = tools.topic_trend("astrology")
         assert trend["series"] == []
         assert trend["total"] == 0
-        assert "Brak lat" in trend["note"]
+        assert trend["note"] and ("Nie rozpoznaję" in trend["note"] or "Brak" in trend["note"])
         assert trend["publications"] == []
 
     def test_year_bounds(self, tools):

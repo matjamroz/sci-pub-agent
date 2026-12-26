@@ -46,6 +46,16 @@ from src.ingest.store import MetadataStore
 from tests.helpers import TOPICS, sample_publications
 
 
+@pytest.fixture(autouse=True)
+def _classic_semantic_mode(monkeypatch):
+    """Szymon’s orchestrator tests target single-pass synthesis, not agentic map-reduce."""
+    from src.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_agentic_rag", False)
+    monkeypatch.setattr(settings, "llm_synthesis", True)
+
+
 @pytest.fixture
 def store(tmp_path):
     db = MetadataStore(tmp_path / "pubs.db")

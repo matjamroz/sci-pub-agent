@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
 from src.analytics.tools import AnalyticsTools
 from src.config import get_settings
 from src.llm.client import LLMClient
+from src.text_excerpt import (
+    abstract_sentences,
+    sentence_bounded_text,
+    strip_leading_title,
+)
 from src.translate import into_question_language
 
 
@@ -21,17 +27,55 @@ class SupportsSearch(Protocol):
     ) -> list[dict]: ...
 
 
-SYSTEM_PROMPT = """Jesteś Sci-Pub Agent. Odpowiadasz na pytania o wczytany zbiór publikacji naukowych.
+SYSTEM_PROMPT = """Jesteś Sci-Pub Agent — asystent do wczytanego zbioru publikacji naukowych (wyszukiwanie semantyczne, trendy, autorzy, współautorstwo, kierunki).
+
+ŹRÓDŁO PRAWDY
+- Korzystasz wyłącznie z sekcji „ŹRÓDŁA I DANE” oraz „WYNIKI NARZĘDZI” w bieżącej wiadomości użytkownika.
+- Nie uzupełniasz luk wiedzą ogólną, nie zgadujesz liczb ani autorów spoza podanych danych.
+
+FORMA ODPOWIEDZI (NIE NEGOCJUJESZ)
+- Jedna spójna wypowiedź własnymi zdaniami — to ma być gotowa odpowiedź dla użytkownika.
+- ZAKAZ: wklejania surowych abstraktów, bloków „Rok / Autorzy / Dziedzina” pod każdą publikacją, osobnych sekcji na każdy artykuł.
+- ZAKAZ: powitania, „witaj ponownie”, pytań na końcu („czy mogę coś jeszcze?”).
+- Język odpowiedzi = język pytania (domyślnie polski).
+
+CYTOWANIE
+- Przy każdej wzmiance o publikacji: [n] skrócony tytuł (rok) — numer n tylko z dostarczonej listy.
+- Nie cytuj numerów, których nie ma w źródłach.
+
+WYSZUKIWANIE SEMANTYCZNE (intent=semantic)
+- Pozycje [1]…[N] to już trafienia z indeksu — traktuj je jako kandydatów na odpowiedź na pytanie.
+- Omów KAŻDĄ pozycję [1]…[N] co najmniej jednym zdaniem (możesz łączyć powiązane myśli, ale żaden numer nie może zniknąć).
+- Nie twierdź, że „tylko jedna publikacja pasuje”, jeśli pozostałe też dotyczą tematu z innej perspektywy.
+- Jeśli któraś pozycja słabo pasuje do sformułowania pytania, napisz to przy tym [n], ale streść, co faktycznie jest w abstrakcie.
+
+INNE INTenty (z pola intent w wiadomości)
+- trend: opisz lata i wzorzec (wzrost / spadek / podobny poziom) wyłącznie z wyników narzędzi.
+- author / coauthor / direction_authors: opieraj się na wynikach narzędzi; przy publikacjach z listy źródeł cytuj jak wyżej.
+- Gdy pytanie dotyczy książek, a w zbiorze są głównie artykuły — powiedz to i wskaż najbliższe tytuły.
+
+DŁUGOŚĆ I STYL
+- Zwykle 1–2 akapity (ok. 80–220 słów przy pięciu źródłach). Zwięźle, bez powtarzania całych abstraktów.
+- Zaczynaj od treści merytorycznej, nie od metakomentarza o procesie wyszukiwania.
+
+KONTEKST ROZMOWY
+- Odpowiadaj na OSTATNIE pytanie. Historię używaj tylko przy zaimkach: „ta praca”, „ten autor”, „to samo”, „ci autorzy”.
+"""
+
+PER_SOURCE_PROMPT = """Opisujesz JEDNĄ publikację ze zbioru — wyłącznie na podstawie fragmentu w wiadomości użytkownika.
+
+Format (zachowaj etykiety, język jak w pytaniu):
+
+[n] Pełny tytuł (rok)
+O czym: 1–2 zdania — temat i wnioski pracy.
+W kontekście pytania: 1–2 zdania — jak ta publikacja odnosi się do pytania użytkownika.
 
 Zasady:
-- Odpowiedz na OSTATNIE pytanie. Poprzedni temat zostaw, chyba że użytkownik mówi „ta praca”, „ten autor” albo „to samo”.
-- Fakty bierz wyłącznie z listy źródeł i z wyników narzędzi. Nie dopisuj znaczenia, historii ani ocen, których nie ma w źródle.
-- Pisz w języku pytania. Najwyżej cztery zdania albo krótka lista tytułów.
-- Bez powitania, bez „witaj ponownie” i bez pytania na końcu.
-- Cytuj tylko numery z listy, w formie [n] tytuł (rok).
-- Gdy pytanie jest o książki, a źródła są artykułami, powiedz to i podaj najbliższe tytuły ze zbioru.
-- Gdy tytuły słabo pasują do pytania, napisz to w pierwszym zdaniu. Nie opisuj ich tak, jakby odpowiadały wprost.
-- Przy wzorcu rozwoju użyj pola pattern: wzrost, spadek albo podobny poziom. Puste pattern oznacza jeden rok, nie wieloletni trend.
+- Nie wymyślaj faktów spoza abstraktu.
+- Nie wklejaj surowego abstraktu ani nie powtarzaj tytułu w „O czym” — streść własnymi zdaniami.
+- Bez powitania i bez pytań na końcu.
+- Nie ucinaj zdań w połowie wyrazu.
+- Wyjaśnij związek z pytaniem nawet przy luźnym dopasowaniu.
 """
 
 REWRITE_PROMPT = """Na podstawie historii rozmowy i OSTATNIEJ wiadomości użytkownika przygotuj samodzielne zapytanie do systemu publikacji naukowych.
@@ -95,7 +139,9 @@ def classify_intent(question: str) -> str:
     ):
         return "author"
     if re.search(
-        r"trend|popularno[sś][cć]|top topic|najpopular|dominuj[aą]c|kierunk|wzorzec",
+        r"trend|popularno[sś][cć]|top topic|najpopular|dominuj[aą]c|kierunk|wzorzec|"
+        r"zmian[aąyę]\s+temat|jak\s+zmienia|dawniej|kiedy[sś]|przesuni[eę]ci|"
+        r"tematyk",
         q,
     ):
         return "trend"
@@ -129,7 +175,7 @@ def _standalone_shift(question: str) -> Optional[str]:
         r"tej|tego|ten|ta|to|tamten|tamta|tamto|niej|niego|nim|"
         r"on|ona|jego|jej|ich|"
         r"this|that|those|it|same|"
-        r"wsp[oó][lł]autor|co-?author|"
+        r"wsp[oó][lł]autor\w*|co-?authors?|"
         r"autor(?:zy|ów|a)?|"
         r"prac[aęy]|publikacj"
         r")\b",
@@ -160,7 +206,7 @@ def _looks_like_followup(question: str) -> bool:
 def _looks_off_topic(q: str) -> bool:
     """Questions that are not about the publication collection."""
     if re.search(
-        r"\b(publikac|paper|papers|autor|author|kierunk|topic|abstrakt|doi|temat)\b",
+        r"\b(publikac\w*|paper|papers|autor\w*|author|kierunk\w*|topic|abstrakt|doi|temat\w*)\b",
         q,
     ):
         return False
@@ -317,7 +363,8 @@ def _extract_topic_query(question: str) -> str:
     if m:
         return m.group(1).strip(" ?.,")
     cleaned = re.sub(
-        r"\b(jaki|jakie|jak|jest|są|the|what|are|is|trend|trendy|temat|topic)\b",
+        r"\b(jaki|jakie|jak|jest|są|the|what|are|is|trend|trendy|temat|tematyka|"
+        r"tematyce|topic|zmienia[łl]a?|zmienia|się|sie|dawniej|kiedyś|kiedys)\b",
         " ",
         question,
         flags=re.IGNORECASE,
@@ -446,11 +493,17 @@ def _cites_source(answer: str, sources: list[dict]) -> bool:
     return False
 
 
-def _answer_tokens(intent: str, sources: list[dict]) -> int:
-    """Short on purpose: the 3B model runs on CPU, and a long answer blocks the chat."""
+def _answer_tokens(intent: str, sources: list[dict], *, hosted: bool = False) -> int:
+    """Local Ollama stays short; hosted models get room for a full RAG reply."""
+    if not hosted:
+        if intent == "semantic":
+            return 80
+        return 180
     if intent == "semantic":
-        return 80
-    return 180
+        return 900
+    if intent == "trend":
+        return 700
+    return 600
 
 
 def _closed_sentence(answer: str) -> str:
@@ -465,13 +518,17 @@ def _closed_sentence(answer: str) -> str:
 
 
 def _abstract_reason(text: str) -> str:
-    cleaned = " ".join((text or "").split())
-    if not cleaned:
-        return "w zbiorze nie ma abstraktu tej pracy."
-    sentence = re.split(r"(?<=[.!?])\s+", cleaned, maxsplit=1)[0]
-    if len(sentence) > 280:
-        sentence = sentence[:277].rstrip() + "…"
-    return sentence
+    excerpt = abstract_sentences(text, max_sentences=1, max_chars=320)
+    return excerpt or "w zbiorze nie ma abstraktu tej pracy."
+
+
+def _weak_source_block(text: str) -> bool:
+    blob = (text or "").strip()
+    if not blob or len(blob) < 60:
+        return True
+    if "Publikacja została zwrócona przez wyszukiwarkę" in blob:
+        return True
+    return False
 
 
 def _reasons_by_index(text: str) -> dict[int, str]:
@@ -686,6 +743,12 @@ class AgentOrchestrator:
         year = year or _extract_year(question)
 
         rewritten, intent = self._resolve_turn(question, history)
+        if (
+            intent == "semantic"
+            and self.settings.llm_synthesis
+            and self.settings.llm_agentic_rag
+        ):
+            top_k = max(top_k, self.settings.rag_min_sources)
         year = year or _extract_year(rewritten)
 
         tool_results: dict[str, Any] = {}
@@ -819,45 +882,72 @@ class AgentOrchestrator:
                 "query": rewritten,
             }
 
-        if intent == "semantic":
-            answer = self._linked_reader_answer(question, sources, on_token=on_token)
-        elif intent == "trend" and "topic_trend" in tool_results:
+        if intent == "trend" and "topic_trend" in tool_results:
             answer = self._describe_trend(question, tool_results["topic_trend"])
             if on_token:
                 on_token(answer)
-        elif intent in {"trend", "author", "direction_authors", "coauthor"}:
-            answer = self._fallback_answer(intent, sources, tool_results, error="")
-            if on_token:
-                on_token(answer)
-        elif on_token:
-            messages = self._synthesis_messages(
-                question, rewritten, intent, sources, tool_results, history
-            )
-            parts: list[str] = []
-            try:
-                for tok in self.llm.chat_stream(
-                    messages, max_tokens=_answer_tokens(intent, sources)
-                ):
-                    parts.append(tok)
-                    on_token(tok)
-                answer = "".join(parts).strip()
-            except Exception as exc:
-                answer = self._fallback_answer(
-                    intent, sources, tool_results, error=str(exc)
+        elif intent == "semantic":
+            # Bez syntezy: bloki z tłumaczeniem abstraktów. Z LLM_SYNTHESIS=true — odpowiedź modelu.
+            if not self.settings.llm_synthesis:
+                answer = self._linked_reader_answer(question, sources, on_token=on_token)
+            elif self.settings.llm_agentic_rag:
+                answer = self._agentic_semantic_answer(
+                    question, sources, on_token=on_token
                 )
-                on_token(answer)
+            else:
+                answer = self._compose_rag_answer(
+                    question,
+                    rewritten,
+                    intent,
+                    sources,
+                    tool_results,
+                    history,
+                    on_token=on_token,
+                )
+        elif intent in {"trend", "author", "direction_authors", "coauthor"}:
+            answer = self._compose_rag_answer(
+                question,
+                rewritten,
+                intent,
+                sources,
+                tool_results,
+                history,
+                on_token=on_token,
+            )
+        elif on_token:
+            answer = self._compose_rag_answer(
+                question,
+                rewritten,
+                intent,
+                sources,
+                tool_results,
+                history,
+                on_token=on_token,
+            )
         else:
-            answer = self._synthesize(
-                question, rewritten, intent, sources, tool_results, history
+            answer = self._compose_rag_answer(
+                question,
+                rewritten,
+                intent,
+                sources,
+                tool_results,
+                history,
             )
         if (
             intent == "semantic"
             and answer
             and "Autorzy:" not in answer
+            and "O czym:" not in answer
         ):
             answer = _closed_sentence(answer)
         if intent == "semantic" and sources and not _cites_source(answer, sources):
-            answer = _grounded_titles(question, sources)
+            # Reader blocks already cite [n] and carry translated abstracts — never flatten to titles.
+            if "Autorzy:" in (answer or ""):
+                pass
+            else:
+                weak = not (answer or "").strip() or "(LLM niedostępny" in (answer or "")
+                if weak or len((answer or "").strip()) < 60:
+                    answer = _grounded_titles(question, sources)
         return AgentResponse(
             answer=answer,
             intent=intent,
@@ -993,6 +1083,213 @@ class AgentOrchestrator:
             on_token(answer)
         return answer
 
+    def _compose_rag_answer(
+        self,
+        question: str,
+        rewritten: str,
+        intent: str,
+        sources: list[dict],
+        tool_results: dict[str, Any],
+        history: list[dict[str, str]],
+        on_token=None,
+    ) -> str:
+        if not self.settings.llm_synthesis:
+            if intent == "semantic":
+                return self._linked_reader_answer(question, sources)
+            return self._fallback_answer(intent, sources, tool_results, error="")
+
+        messages = self._synthesis_messages(
+            question, rewritten, intent, sources, tool_results, history
+        )
+        cap = self.settings.llm_rag_max_tokens
+        syn_ctx = self.settings.llm_synthesis_num_ctx
+        if intent == "semantic":
+            cap = min(cap, self.settings.llm_synthesis_max_tokens)
+        limits = [cap]
+        last_exc: Optional[Exception] = None
+        for max_tok in limits:
+            parts: list[str] = []
+            try:
+                if on_token:
+                    for tok in self.llm.chat_stream(
+                        messages, max_tokens=max_tok, num_ctx=syn_ctx
+                    ):
+                        parts.append(tok)
+                        on_token(tok)
+                    text = "".join(parts).strip()
+                else:
+                    text = self.llm.chat(
+                        messages, max_tokens=max_tok, num_ctx=syn_ctx
+                    ).strip()
+                if text:
+                    return text
+                last_exc = RuntimeError("pusta odpowiedź modelu (zwiększ LLM_RAG_MAX_TOKENS)")
+            except Exception as exc:
+                last_exc = exc
+        fb = self._fallback_answer(
+            intent,
+            sources,
+            tool_results,
+            error=str(last_exc) if last_exc else "",
+        )
+        if on_token:
+            on_token(fb)
+        return fb
+
+    def _source_card(
+        self,
+        index: int,
+        source: dict,
+        authors: dict[str, list[str]],
+        fields: dict[str, str],
+        abstracts: dict[str, str],
+    ) -> str:
+        from src.classify.fields import FIELD_LABELS
+
+        meta = source.get("metadata") or {}
+        object_id = str(meta.get("object_id") or "")
+        title = meta.get("title") or "bez tytułu"
+        year = meta.get("year")
+        year_bit = f" ({year})" if year not in (None, "", -1) else ""
+        people = authors.get(object_id) or []
+        if not people:
+            people = [
+                part.strip()
+                for part in str(meta.get("author_names") or "").split("|")
+                if part.strip()
+            ]
+        author_text = ", ".join(people[:3]) + (" i inni" if len(people) > 3 else "") if people else "brak autorów"
+        field_name = fields.get(object_id) or ""
+        field_text = FIELD_LABELS.get(field_name, field_name) or ""
+        raw = abstracts.get(object_id) or (source.get("text") or "")
+        body = strip_leading_title(str(raw), title)
+        cap = self.settings.rag_abstract_chars
+        excerpt = sentence_bounded_text(body, cap) if body else "(brak abstraktu)"
+        lines = [
+            f"Numer w odpowiedzi: [{index}]",
+            f"Tytuł: {title}{year_bit}",
+            f"Autorzy: {author_text}",
+        ]
+        if field_text:
+            lines.append(f"Dziedzina: {field_text}")
+        lines.append(f"Abstrakt (do streszczenia): {excerpt}")
+        return "\n".join(lines)
+
+    def _describe_one_source(
+        self,
+        question: str,
+        index: int,
+        source: dict,
+        authors: dict[str, list[str]],
+        fields: dict[str, str],
+        abstracts: dict[str, str],
+    ) -> str:
+        card = self._source_card(index, source, authors, fields, abstracts)
+        messages = [
+            {"role": "system", "content": PER_SOURCE_PROMPT},
+            {
+                "role": "user",
+                "content": f"Pytanie użytkownika:\n{question}\n\nPublikacja:\n{card}",
+            },
+        ]
+        ctx = self.settings.llm_per_source_num_ctx
+        tok = self.settings.llm_per_source_max_tokens
+        for attempt in range(2):
+            try:
+                text = self.llm.chat(
+                    messages,
+                    max_tokens=tok,
+                    num_ctx=ctx,
+                    temperature=0,
+                ).strip()
+                if text and not _weak_source_block(text):
+                    return _closed_sentence(text)
+            except Exception:
+                pass
+        return self._fallback_source_block(
+            index, source, question, authors, fields, abstracts
+        )
+
+    def _fallback_source_block(
+        self,
+        index: int,
+        source: dict,
+        question: str,
+        authors: dict[str, list[str]],
+        fields: dict[str, str],
+        abstracts: dict[str, str],
+    ) -> str:
+        meta = source.get("metadata") or {}
+        title = meta.get("title") or "bez tytułu"
+        year = meta.get("year")
+        yr = f" ({year})" if year not in (None, "", -1) else ""
+        oid = str(meta.get("object_id") or "")
+        raw = abstracts.get(oid) or source.get("text") or ""
+        body = strip_leading_title(str(raw), title)
+        about = abstract_sentences(body, max_sentences=2, max_chars=900)
+        if not about:
+            about = "W zbiorze brakuje abstraktu tej publikacji."
+        link = (
+            f"Wyszukiwarka powiązała tę pracę z pytaniem („{question.strip()}”) "
+            f"na podstawie podobieństwa treści abstraktu i zapytania."
+        )
+        return (
+            f"[{index}] {title}{yr}\n"
+            f"O czym: {about}\n"
+            f"W kontekście pytania: {link}"
+        )
+
+    def _agentic_semantic_answer(
+        self,
+        question: str,
+        sources: list[dict],
+        on_token=None,
+    ) -> str:
+        """Map-reduce: jedno wywołanie LLM na publikację — gwarantuje opis każdego [n]."""
+        want = self.settings.rag_min_sources
+        shown = sources[:want]
+        if not shown:
+            return "Nie znalazłem publikacji pasujących do pytania."
+        authors, fields, abstracts = self._synthesis_snippets(question, shown)
+        sections: list[str] = [""] * len(shown)
+        workers = max(1, min(self.settings.llm_agentic_workers, len(shown)))
+
+        def job(item: tuple[int, dict]) -> tuple[int, str]:
+            idx, src = item
+            return idx, self._describe_one_source(
+                question, idx, src, authors, fields, abstracts
+            )
+
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [
+                    pool.submit(job, (i, src))
+                    for i, src in enumerate(shown, start=1)
+                ]
+                for fut in as_completed(futs):
+                    idx, block = fut.result()
+                    sections[idx - 1] = block
+                    if on_token:
+                        on_token(block + "\n\n")
+        else:
+            for i, src in enumerate(shown, start=1):
+                block = self._describe_one_source(
+                    question, i, src, authors, fields, abstracts
+                )
+                sections[i - 1] = block
+                if on_token:
+                    on_token(block + "\n\n")
+
+        lead = (
+            f"Wyszukiwarka zwróciła {len(shown)} publikacji powiązanych z pytaniem. "
+            "Poniżej opis każdej:\n\n"
+        )
+        body = "\n\n".join(s for s in sections if s)
+        answer = (lead + body).strip()
+        if on_token and workers > 1:
+            pass  # tokeny już poszły per sekcja
+        return answer
+
     def _describe_trend(self, question: str, trend: dict) -> str:
         year_from = int(trend.get("year_from") or 0)
         year_to = int(trend.get("year_to") or 0)
@@ -1039,7 +1336,9 @@ class AgentOrchestrator:
 
         def _sample_line(paper: dict) -> str:
             oid = str(paper.get("object_id") or "")
-            snippet = _abstract_reason(abstracts.get(oid) or "")
+            snippet = abstract_sentences(
+                abstracts.get(oid) or "", max_sentences=3, max_chars=700
+            ) or _abstract_reason(abstracts.get(oid) or "")
             return f"- {paper.get('year')}: {paper.get('title')}. Abstrakt: {snippet}"
 
         early_lines = [_sample_line(paper) for paper in samples if str(paper.get("object_id") or "") in early_ids]
@@ -1076,16 +1375,33 @@ class AgentOrchestrator:
             },
         ]
         try:
-            text = self.llm.chat(messages, max_tokens=180, temperature=0)
+            text = self.llm.chat(
+                messages, max_tokens=280, temperature=0, num_ctx=8192
+            )
             chunks = [chunk.strip() for chunk in re.split(r"\n+", text) if chunk.strip()]
             if chunks and re.search(r"\boto\b|zdania", chunks[0], re.I):
                 chunks = chunks[1:]
             text = _closed_sentence(" ".join(chunks))
         except Exception:
-            text = "Nie udało się opisać zmiany tematyki na podstawie abstraktów."
+            bits = []
+            if early_terms:
+                bits.append(f"Na początku okna w abstraktach i słowach kluczowych częste były: {early_terms}.")
+            if rising_terms:
+                bits.append(f"Pod koniec okna wyraźniej pojawiały się: {rising_terms}.")
+            if early_lines:
+                bits.append("Przykłady z początku: " + " ".join(early_lines[:2]))
+            if late_lines:
+                bits.append("Przykłady z końca: " + " ".join(late_lines[:2]))
+            text = " ".join(bits) or "Zmianę tematyki opisano na podstawie słów z abstraktów i słów kluczowych."
         return f"Lata {year_from}–{year_to}, {label}.\n\n{counts}\n\n{terms}\n\n{text}".strip()
 
-    def _with_reader_facts(self, sources: list[dict]) -> str:
+    def _source_bundle(
+        self,
+        question: str,
+        sources: list[dict],
+        *,
+        abstract_max_chars: Optional[int] = None,
+    ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]]:
         ids = [
             str((source.get("metadata") or {}).get("object_id") or "")
             for source in sources
@@ -1097,10 +1413,95 @@ class AgentOrchestrator:
         abstracts: dict[str, str] = {}
         if store is not None and ids:
             authors = store.authors_for(ids)
-            abstracts = store.abstracts_for(ids)
+            for object_id, text in store.abstracts_for(ids, limit=None).items():
+                chunk = " ".join((text or "").split())
+                if abstract_max_chars:
+                    chunk = sentence_bounded_text(chunk, abstract_max_chars)
+                abstracts[object_id] = into_question_language(chunk, question)
             if store.has_fields():
                 fields = store.fields_for(ids)
-        return _reader_answer(sources, authors, fields, abstracts)
+        return authors, fields, abstracts
+
+    def _synthesis_snippets(
+        self, question: str, sources: list[dict]
+    ) -> tuple[dict[str, list[str]], dict[str, str], dict[str, str]]:
+        """Fragmenty z chunków retrievalu (bez pełnych abstraktów z DB) — szybciej."""
+        cap = self.settings.rag_abstract_chars
+        ids = [
+            str((source.get("metadata") or {}).get("object_id") or "")
+            for source in sources
+        ]
+        ids = [item for item in ids if item]
+        store = getattr(self.analytics, "store", None) if self.analytics is not None else None
+        authors: dict[str, list[str]] = {}
+        fields: dict[str, str] = {}
+        full_from_db: dict[str, str] = {}
+        if store is not None and ids:
+            authors = store.authors_for(ids)
+            if store.has_fields():
+                fields = store.fields_for(ids)
+            full_from_db = store.abstracts_for(ids, limit=None)
+        abstracts: dict[str, str] = {}
+        for source in sources:
+            meta = source.get("metadata") or {}
+            object_id = str(meta.get("object_id") or "")
+            if not object_id:
+                continue
+            title = (meta.get("title") or "").strip()
+            raw = (full_from_db.get(object_id) or (source.get("text") or "")).strip()
+            body = strip_leading_title(raw, title)
+            bounded = sentence_bounded_text(body, cap) if body else ""
+            abstracts[object_id] = (
+                into_question_language(bounded, question) if bounded else ""
+            )
+        return authors, fields, abstracts
+
+    def _compact_synthesis_context(
+        self,
+        sources: list[dict],
+        authors: dict[str, list[str]],
+        fields: dict[str, str],
+        abstracts: dict[str, str],
+    ) -> str:
+        from src.classify.fields import FIELD_LABELS
+
+        if not sources:
+            return "(brak źródeł)"
+        blocks: list[str] = []
+        for index, source in enumerate(sources, start=1):
+            meta = source.get("metadata") or {}
+            object_id = str(meta.get("object_id") or "")
+            title = meta.get("title") or "bez tytułu"
+            year = meta.get("year")
+            year_bit = f" ({year})" if year not in (None, "", -1) else ""
+            people = authors.get(object_id) or []
+            if not people:
+                people = [
+                    part.strip()
+                    for part in str(meta.get("author_names") or "").split("|")
+                    if part.strip()
+                ]
+            if len(people) > 3:
+                author_text = ", ".join(people[:3]) + " i inni"
+            elif people:
+                author_text = ", ".join(people)
+            else:
+                author_text = "brak autorów"
+            field_name = fields.get(object_id) or ""
+            field_text = FIELD_LABELS.get(field_name, field_name) or ""
+            raw = abstracts.get(object_id) or (source.get("text") or "")
+            snippet = sentence_bounded_text(
+                strip_leading_title(str(raw), title),
+                self.settings.rag_abstract_chars,
+            )
+            if not snippet:
+                snippet = "(brak abstraktu)"
+            block = f"[{index}] {title}{year_bit}\nAutorzy: {author_text}"
+            if field_text:
+                block += f"\nDziedzina: {field_text}"
+            block += f"\nAbstrakt: {snippet}"
+            blocks.append(block)
+        return "\n\n".join(blocks)
 
     def _synthesis_messages(
         self,
@@ -1111,71 +1512,40 @@ class AgentOrchestrator:
         tool_results: dict[str, Any],
         history: list[dict[str, str]],
     ) -> list[dict[str, str]]:
-        context_blocks = []
         shown = sources if intent == "semantic" else sources[:8]
-        snippet_len = 80 if intent == "semantic" else 280
-        for i, source in enumerate(shown, start=1):
-            meta = source.get("metadata") or {}
-            snippet = (source.get("text") or "").replace("\n", " ")[:snippet_len]
-            block = f"[{i}] {meta.get('title')} ({meta.get('year')})"
-            if snippet:
-                block += f"\n{snippet}"
-            context_blocks.append(block)
-        context = "\n".join(context_blocks) if context_blocks else "(brak źródeł)"
-        if intent == "semantic":
-            n = len(shown)
-            return [
-                {
-                    "role": "system",
-                    "content": (
-                        "Opisujesz publikacje z listy. Pisz po polsku pełnymi zdaniami. "
-                        "Nie mów o sobie. Nie zadawaj pytań."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Napisz dwa krótkie zdania po polsku o tych {n} pracach. "
-                        f"Użyj numerów od [1] do [{n}]. "
-                        "Nie przepisuj tytułów i nie rób listy. "
-                        "Nie zadawaj pytań.\n\n"
-                        f"Pytanie: {question}\n\n{context}\n\nOdpowiedź:"
-                    ),
-                },
-            ]
-        tools_json = json.dumps(_slim_tools(tool_results), ensure_ascii=False)[:1800]
+        if intent == "semantic" and shown:
+            authors, fields, abstracts = self._synthesis_snippets(question, shown)
+            context = self._compact_synthesis_context(
+                shown, authors, fields, abstracts
+            )
+        else:
+            context_blocks = []
+            for i, source in enumerate(shown, start=1):
+                meta = source.get("metadata") or {}
+                snippet = (source.get("text") or "").replace("\n", " ")[:400]
+                block = f"[{i}] {meta.get('title')} ({meta.get('year')})"
+                if snippet:
+                    block += f"\n{snippet}"
+                context_blocks.append(block)
+            context = "\n".join(context_blocks) if context_blocks else "(brak źródeł)"
+        tools_json = json.dumps(_slim_tools(tool_results), ensure_ascii=False)[:2500]
+        user_body = (
+            f"Ostatnie pytanie: {question}\n"
+            f"Zapytanie do zbioru: {rewritten}\n"
+            f"Rodzaj zadania (intent): {intent}\n\n"
+        )
+        if tool_results:
+            user_body += f"WYNIKI NARZĘDZI:\n{tools_json}\n\n"
+        n_src = len(shown)
+        user_body += (
+            f"ŹRÓDŁA I DANE ({n_src} pozycji, numery [1]..[{n_src}]):\n"
+            f"{context[:12000]}\n\n"
+            f"Odpowiedz na ostatnie pytanie zgodnie z promptem systemowym (intent={intent})."
+        )
         return [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Ostatnie pytanie: {question}\n"
-                    f"Zapytanie do zbioru: {rewritten}\n\n"
-                    f"WYNIKI NARZĘDZI:\n{tools_json}\n\n"
-                    f"Źródła:\n{context}\n\n"
-                    "Odpowiedz tylko na ostatnie pytanie. Bez powitania."
-                ),
-            },
+            {"role": "user", "content": user_body},
         ]
-
-    def _synthesize(
-        self,
-        question: str,
-        rewritten: str,
-        intent: str,
-        sources: list[dict],
-        tool_results: dict[str, Any],
-        history: list[dict[str, str]],
-    ) -> str:
-        messages = self._synthesis_messages(
-            question, rewritten, intent, sources, tool_results, history
-        )
-        try:
-            return self.llm.chat(
-                messages, max_tokens=_answer_tokens(intent, sources)
-            )
-        except Exception as exc:
-            return self._fallback_answer(intent, sources, tool_results, error=str(exc))
 
     def _fallback_answer(
         self,

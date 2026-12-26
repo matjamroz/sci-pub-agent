@@ -1,4 +1,4 @@
-"""Turn a question into an FTS5 query over title and keywords."""
+"""Turn a question into an FTS5 query over title, keywords, and abstract."""
 
 from __future__ import annotations
 
