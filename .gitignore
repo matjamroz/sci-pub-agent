@@ -5,6 +5,10 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 data/processed/
+data/radon/
+data/ui/
+data/*.log
+docs/_slide_preview/
 models/topic_model/
 *.egg-info/
 dist/

@@ -10,12 +10,12 @@ import numpy as np
 
 from src.classify.fields import predict_field
 from src.config import get_settings
+from src.text_excerpt import sentence_bounded_text, strip_leading_title
 from src.retrieve.index import VectorIndex
 from src.retrieve.lexical import fts_match
 from src.ingest.store import MetadataStore
 
 CANDIDATES = 24
-_RERANK_CHARS = 280
 
 
 def fuse_ranks(rankings: list[list[dict]], k: int = 60) -> list[dict]:
@@ -104,19 +104,49 @@ class SearchRetriever:
             else []
         )
         fused = fuse_ranks([dense, sparse])
+        fused = self._enrich_with_abstracts(fused)
         wanted = self._field_for(vector) if use_field else None
         fields: dict[str, str] = {}
         if wanted:
             ids = [(hit.get("metadata") or {}).get("object_id") for hit in fused]
             fields = self.store.fields_for([i for i in ids if i])
             fused = order_by_field(fused, fields, wanted)
-        # The fused list is already ordered. Rescoring every candidate on CPU
-        # costs more than it changes the top of the list.
-        rerank_n = min(len(fused), max(top_k, 8))
-        reranked = self._apply_rerank(query, fused[:rerank_n])
+        # Przy małym top_k RRF wystarczy — reranker (CrossEncoder) to ~kilka s na CPU.
+        if top_k <= 5:
+            reranked = fused
+        else:
+            rerank_n = min(len(fused), max(top_k, 8))
+            reranked = self._apply_rerank(query, fused[:rerank_n])
         if wanted:
             reranked = order_by_field(reranked, fields, wanted)
         return reranked[:top_k]
+
+    def _enrich_with_abstracts(self, hits: list[dict]) -> list[dict]:
+        if not hits:
+            return hits
+        settings = get_settings()
+        cap = settings.rag_abstract_chars
+        ids = [
+            str((hit.get("metadata") or {}).get("object_id") or "")
+            for hit in hits
+        ]
+        ids = [i for i in ids if i]
+        if not ids:
+            return hits
+        abstracts = self.store.abstracts_for(ids, limit=None)
+        enriched: list[dict] = []
+        for hit in hits:
+            item = dict(hit)
+            meta = item.get("metadata") or {}
+            oid = str(meta.get("object_id") or "")
+            title = (meta.get("title") or "").strip()
+            body = strip_leading_title(abstracts.get(oid, ""), title)
+            if not body:
+                body = strip_leading_title((item.get("text") or ""), title)
+            body = sentence_bounded_text(body, cap)
+            item["text"] = "\n\n".join(p for p in (title, body) if p)
+            enriched.append(item)
+        return enriched
 
     def _field_for(self, vector: np.ndarray) -> str | None:
         bundle = self._bundle()
@@ -162,7 +192,8 @@ def _load_bundle(path: Path) -> dict | None:
 
 def rerank_hits(query: str, hits: list[dict]) -> list[dict]:
     model = _reranker()
-    pairs = [(query, (hit.get("text") or "")[:_RERANK_CHARS]) for hit in hits]
+    rank_chars = get_settings().retrieval_rerank_chars
+    pairs = [(query, (hit.get("text") or "")[:rank_chars]) for hit in hits]
     scores = np.asarray(model.predict(pairs, show_progress_bar=False), dtype=np.float64)
     order = np.argsort(-scores)
     ranked: list[dict] = []

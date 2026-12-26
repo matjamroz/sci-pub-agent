@@ -16,8 +16,15 @@ Plik JSONL, rekord per linia. Pola używane:
 3. **Supervised weak-label baseline** (TF-IDF + LogisticRegression) → `models/topic_model/`
 4. **SQLite upsert** publikacji, autorów, authorships, topics
 5. **Chunking** (zwykle 1 chunk = title + abstract + keywords)
-6. **Chroma upsert** z metadanymi (`object_id`, `year`, `topic_*`, autorzy)
-7. Zapis `data/processed/chunks.jsonl` pod BM25
+6. **Chroma upsert** z metadanymi (`object_id`, `year`, `topic_*`, autorzy) — **embeddingi już widzą abstrakt**
+7. **SQLite FTS5** — tytuł + słowa kluczowe + **pełny abstrakt** (wyszukiwanie słowne / BM25)
+8. Zapis `data/processed/chunks.jsonl` pod BM25
+
+Po aktualizacji kodu FTS (indeks `fts_ready_v2`) przebuduj indeks słowny **bez** re-embedingu:
+
+```bash
+python scripts/rebuild_fts.py
+```
 
 ## Uruchomienie
 

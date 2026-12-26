@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Any, Optional
 
@@ -43,6 +44,50 @@ _FIELD_STEMS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _SERIES_STEMS = ("trivedi", "biofield")
 _GENERIC_KEYWORDS = frozenset(
     {
+        "this",
+        "that",
+        "with",
+        "from",
+        "were",
+        "was",
+        "are",
+        "been",
+        "have",
+        "has",
+        "their",
+        "which",
+        "these",
+        "those",
+        "into",
+        "than",
+        "then",
+        "also",
+        "only",
+        "other",
+        "such",
+        "both",
+        "each",
+        "more",
+        "most",
+        "some",
+        "very",
+        "when",
+        "where",
+        "while",
+        "using",
+        "used",
+        "based",
+        "paper",
+        "present",
+        "results",
+        "conclusion",
+        "introduction",
+        "background",
+        "objective",
+        "objectives",
+        "method",
+        "methods",
+        "materials",
         "patient",
         "patients",
         "human",
@@ -78,6 +123,74 @@ _GENERIC_KEYWORDS = frozenset(
         "models",
         "care",
         "diagnosis",
+        "oraz",
+        "jest",
+        "sie",
+        "nie",
+        "dla",
+        "przez",
+        "jako",
+        "ktore",
+        "ktory",
+        "ktora",
+        "tego",
+        "tej",
+        "tym",
+        "tych",
+        "pracy",
+        "praca",
+        "artykul",
+        "artykule",
+        "badania",
+        "badaniu",
+        "wyniki",
+        "wynikow",
+        "metody",
+        "zostal",
+        "zostala",
+        "zostaly",
+        "moze",
+        "mozna",
+        "takze",
+        "rowniez",
+        "jednak",
+        "tylko",
+        "bardzo",
+        "wiecej",
+        "miedzy",
+        "podczas",
+        "wedlug",
+        "wobec",
+        "oraz",
+        "about",
+        "after",
+        "before",
+        "between",
+        "could",
+        "would",
+        "should",
+        "their",
+        "there",
+        "these",
+        "those",
+        "which",
+        "while",
+        "where",
+        "being",
+        "because",
+        "through",
+        "within",
+        "without",
+        "among",
+        "using",
+        "used",
+        "study",
+        "studies",
+        "paper",
+        "article",
+        "results",
+        "method",
+        "methods",
     }
 )
 
@@ -573,6 +686,7 @@ class AnalyticsTools:
     def _keyword_counts(
         self, topic: str, year_from: int, year_to: int
     ) -> tuple[Counter[str], dict[str, str], int]:
+        """Termy z metadanych keywords oraz tokenów z abstraktów (theme_shift)."""
         scope = self._scope_clause(topic)
         counts: Counter[str] = Counter()
         names: dict[str, str] = {}
@@ -581,30 +695,43 @@ class AnalyticsTools:
         clause, params = scope
         rows = self.store.connection().execute(
             f"""
-            SELECT keywords FROM publications
+            SELECT keywords, abstract FROM publications
             WHERE {clause}
               AND year >= ? AND year <= ?
-              AND keywords IS NOT NULL AND keywords != ''
             """,
             [*params, year_from, year_to],
         )
+        token_re = re.compile(r"[a-z0-9ąćęłńóśźż]{5,}", re.IGNORECASE)
         papers = 0
         for row in rows:
-            raw = row["keywords"] or ""
-            parts = [part.strip() for part in raw.split("|") if part.strip()]
+            kw_raw = row["keywords"] or ""
+            abstract = row["abstract"] or ""
+            if not (kw_raw.strip() or abstract.strip()):
+                continue
+            parts = [part.strip() for part in kw_raw.split("|") if part.strip()]
             folded = [fold_text(part) for part in parts]
-            if any(stem in key for key in folded for stem in _SERIES_STEMS):
+            if parts and any(stem in key for key in folded for stem in _SERIES_STEMS):
                 continue
             papers += 1
             seen: set[str] = set()
-            for part, key in zip(parts, folded):
+
+            def add_term(surface: str, key: str) -> None:
                 if len(key) < 4 or key in _GENERIC_KEYWORDS or key in seen:
-                    continue
+                    return
                 if any(stem in key for stem in _SERIES_STEMS):
-                    continue
+                    return
                 seen.add(key)
                 counts[key] += 1
-                names.setdefault(key, part)
+                names.setdefault(key, surface)
+
+            for part, key in zip(parts, folded):
+                add_term(part, key)
+
+            for match in token_re.findall(abstract):
+                key = fold_text(match)
+                if not key or key.isdigit() or len(key) < 5:
+                    continue
+                add_term(match, key)
         return counts, names, papers
 
     def _papers_for_terms(
@@ -631,10 +758,13 @@ class AnalyticsTools:
                 FROM publications
                 WHERE {clause}
                   AND year >= ? AND year <= ?
-                  AND instr(lower(keywords), lower(?)) > 0
+                  AND (
+                    instr(lower(keywords), lower(?)) > 0
+                    OR instr(lower(abstract), lower(?)) > 0
+                  )
                 LIMIT 1
                 """,
-                [*params, year_from, year_to, term],
+                [*params, year_from, year_to, term, term],
             ).fetchone()
             if row is None:
                 continue

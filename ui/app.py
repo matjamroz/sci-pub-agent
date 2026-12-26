@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ui.chat_store import default_store_path, load_state, save_state
+
+CHAT_STORE = default_store_path(ROOT)
+
 st.set_page_config(
     page_title="Sci-Pub Agent",
     page_icon="🔬",
@@ -35,47 +39,30 @@ def inject_theme() -> None:
     st.markdown(
         """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:ital,wght@0,500;0,600;1,500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:wght@500;600&display=swap');
 
 :root {
-  --bg-0: #06101c;
-  --bg-1: #0a1628;
-  --bg-2: #0f2138;
-  --panel: rgba(12, 28, 48, 0.72);
-  --line: rgba(120, 190, 255, 0.14);
-  --text: #e8eef7;
-  --muted: #8fa3bc;
-  --cyan: #4ec7ff;
-  --cyan-dim: #2a8fbf;
-  --glow: rgba(78, 199, 255, 0.35);
+  --bg: #0b1016;
+  --bg-elev: #121922;
+  --bg-soft: #182230;
+  --line: rgba(232, 238, 247, 0.08);
+  --text: #eef3f8;
+  --muted: #93a4b8;
+  --accent: #6cb6ff;
+  --accent-2: #d97845;
+  --user: #1b3148;
 }
 
 html, body, [data-testid="stAppViewContainer"] {
-  background: var(--bg-0) !important;
+  background: var(--bg) !important;
   color: var(--text) !important;
   font-family: "IBM Plex Sans", "Segoe UI", sans-serif !important;
 }
 
 [data-testid="stAppViewContainer"] {
   background:
-    radial-gradient(1200px 600px at 12% -10%, rgba(46, 140, 220, 0.22), transparent 55%),
-    radial-gradient(900px 500px at 88% 8%, rgba(90, 70, 180, 0.12), transparent 50%),
-    radial-gradient(700px 420px at 70% 95%, rgba(40, 170, 210, 0.10), transparent 55%),
-    linear-gradient(180deg, #07111f 0%, #06101c 45%, #050d18 100%) !important;
-}
-
-[data-testid="stAppViewContainer"]::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.45;
-  background-image:
-    linear-gradient(rgba(100, 180, 255, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(100, 180, 255, 0.045) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse at 50% 30%, black 20%, transparent 75%);
+    radial-gradient(900px 420px at 80% -10%, rgba(108, 182, 255, 0.10), transparent 55%),
+    linear-gradient(180deg, #0d141c 0%, #0b1016 100%) !important;
 }
 
 [data-testid="stHeader"] {
@@ -92,40 +79,103 @@ html, body, [data-testid="stAppViewContainer"] {
 button[data-testid="stBaseButton-header"] {
   display: none !important;
 }
-/* Streamlit remembers a collapsed bar and then hides the only button that opens it. */
 [data-testid="stSidebar"] {
   transform: none !important;
-  min-width: 21rem !important;
-  width: 21rem !important;
+  min-width: 20.5rem !important;
+  width: 20.5rem !important;
   visibility: visible !important;
 }
 
 .block-container {
-  padding-top: 4.2rem !important;
-  padding-bottom: 6rem !important;
-  max-width: 1280px !important;
-  position: relative;
-  z-index: 1;
+  padding-top: 3.8rem !important;
+  padding-bottom: 6.5rem !important;
+  max-width: 980px !important;
 }
 
-/* Sidebar */
 [data-testid="stSidebar"] {
-  background: linear-gradient(180deg, #071525 0%, #06101c 100%) !important;
+  background: #0e151d !important;
   border-right: 1px solid var(--line) !important;
 }
-[data-testid="stSidebar"] * {
-  color: var(--text) !important;
-}
+[data-testid="stSidebar"] * { color: var(--text) !important; }
 [data-testid="stSidebar"] .stMarkdown p,
 [data-testid="stSidebar"] label,
 [data-testid="stSidebar"] .stCaption {
   color: var(--muted) !important;
 }
-[data-testid="stSidebar"] hr {
-  border-color: var(--line) !important;
+[data-testid="stSidebar"] hr { border-color: var(--line) !important; }
+
+.sp-side-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 0.2rem 0 1.1rem;
+}
+.sp-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #8fd0ff, #2f6f9f);
+  flex: 0 0 auto;
+}
+.sp-side-brand h1 {
+  margin: 0 !important;
+  font-family: "IBM Plex Serif", Georgia, serif !important;
+  font-size: 1.15rem !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+  color: var(--text) !important;
+}
+.sp-side-brand p {
+  margin: 0.1rem 0 0 !important;
+  color: var(--muted) !important;
+  font-size: 0.78rem !important;
+}
+.sp-kicker {
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent) !important;
+  font-weight: 600;
+}
+.sp-stat {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.28rem 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.sp-stat b { color: var(--text); font-weight: 600; }
+.sp-chat-preview {
+  color: var(--muted) !important;
+  font-size: 0.75rem !important;
+  margin: -0.35rem 0 0.55rem 0.15rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Brand */
+.sp-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 1rem;
+  margin-bottom: 1.1rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--line);
+}
+.sp-top h1 {
+  margin: 0.15rem 0 0 !important;
+  font-family: "IBM Plex Serif", Georgia, serif !important;
+  font-size: 1.55rem !important;
+  font-weight: 600 !important;
+  color: var(--text) !important;
+}
+.sp-top p {
+  margin: 0.25rem 0 0 !important;
+  color: var(--muted) !important;
+  font-size: 0.92rem !important;
+}
 .sp-brand {
   display: flex;
   flex-direction: column;
@@ -134,104 +184,37 @@ button[data-testid="stBaseButton-header"] {
   padding: 0.25rem 0 1rem;
   border-bottom: 1px solid var(--line);
 }
-.sp-brand-mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.65rem;
-}
-.sp-logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background:
-    radial-gradient(circle at 30% 30%, #9ae2ff, #2ea8e0 55%, #164a78 100%);
-  box-shadow: 0 0 18px var(--glow);
-  position: relative;
-}
-.sp-logo::after {
-  content: "";
-  position: absolute;
-  inset: 7px;
-  border: 1.5px solid rgba(255,255,255,0.75);
-  border-radius: 3px;
-  transform: rotate(45deg);
-}
 .sp-brand h1 {
   margin: 0 !important;
   font-family: "IBM Plex Serif", Georgia, serif !important;
   font-weight: 600 !important;
-  font-size: 1.85rem !important;
-  letter-spacing: -0.02em;
+  font-size: 1.7rem !important;
   color: var(--text) !important;
-  line-height: 1.15 !important;
 }
 .sp-brand p {
   margin: 0 !important;
   color: var(--muted) !important;
-  font-size: 0.95rem !important;
-  max-width: 42rem;
-  line-height: 1.45;
-}
-.sp-kicker {
-  font-size: 0.72rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--cyan) !important;
-  font-weight: 500;
 }
 
-/* Panels */
 .sp-panel {
-  background: var(--panel);
+  background: var(--bg-elev);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 16px;
   padding: 1rem 1.05rem;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
 }
-.sp-panel h3 {
-  margin: 0 0 0.75rem 0 !important;
-  font-family: "IBM Plex Serif", Georgia, serif !important;
-  font-size: 1.05rem !important;
-  font-weight: 600 !important;
-  color: var(--text) !important;
-}
-.sp-empty {
-  color: var(--muted);
-  font-size: 0.9rem;
-  line-height: 1.45;
-}
-.sp-source {
-  padding: 0.65rem 0;
-  border-bottom: 1px solid var(--line);
-}
+.sp-empty { color: var(--muted); font-size: 0.9rem; line-height: 1.45; }
+.sp-source { padding: 0.65rem 0; border-bottom: 1px solid var(--line); }
 .sp-source:last-child { border-bottom: none; }
-.sp-source-title {
-  font-weight: 600;
-  color: var(--text);
-  font-size: 0.92rem;
-  line-height: 1.35;
-}
-.sp-source-meta {
-  color: var(--cyan-dim);
-  font-size: 0.78rem;
-  margin-top: 0.2rem;
-}
-.sp-source-snip {
-  color: var(--muted);
-  font-size: 0.82rem;
-  margin-top: 0.35rem;
-  line-height: 1.4;
-}
+.sp-source-title { font-weight: 600; color: var(--text); font-size: 0.92rem; }
+.sp-source-meta { color: var(--accent); font-size: 0.78rem; margin-top: 0.2rem; }
+.sp-source-snip { color: var(--muted); font-size: 0.82rem; margin-top: 0.35rem; line-height: 1.4; }
 
-/* Chat */
 [data-testid="stChatMessage"] {
-  background: rgba(10, 24, 42, 0.55) !important;
+  background: var(--bg-elev) !important;
   border: 1px solid var(--line) !important;
-  border-radius: 14px !important;
-  padding: 0.85rem 1rem !important;
-  margin-bottom: 0.65rem !important;
-  backdrop-filter: blur(8px);
+  border-radius: 16px !important;
+  padding: 0.9rem 1rem !important;
+  margin-bottom: 0.7rem !important;
 }
 [data-testid="stChatMessage"] p,
 [data-testid="stChatMessage"] li {
@@ -239,61 +222,42 @@ button[data-testid="stBaseButton-header"] {
   font-size: 0.98rem;
   line-height: 1.55;
 }
-.sp-meta {
-  color: var(--muted) !important;
-  font-size: 0.75rem !important;
-  margin-top: 0.45rem;
-  letter-spacing: 0.02em;
-}
-.sp-meta code {
-  background: rgba(78, 199, 255, 0.12) !important;
-  color: var(--cyan) !important;
-  padding: 0.1rem 0.35rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-}
 
-/* Inputs / widgets */
 .stTextInput input, .stNumberInput input, textarea {
-  background: rgba(8, 20, 36, 0.9) !important;
+  background: var(--bg-soft) !important;
   color: var(--text) !important;
   border: 1px solid var(--line) !important;
-  border-radius: 10px !important;
-}
-.stSlider label, .stTextInput label, .stNumberInput label {
-  color: var(--muted) !important;
+  border-radius: 12px !important;
 }
 div[data-testid="stChatInput"] textarea {
-  background: rgba(8, 20, 36, 0.95) !important;
+  background: var(--bg-elev) !important;
   color: var(--text) !important;
-  border: 1px solid rgba(78, 199, 255, 0.28) !important;
-  border-radius: 14px !important;
-  box-shadow: 0 0 0 1px rgba(78, 199, 255, 0.08), 0 8px 28px rgba(0,0,0,0.35);
+  border: 1px solid rgba(108, 182, 255, 0.28) !important;
+  border-radius: 16px !important;
 }
-div[data-testid="stChatInput"] {
-  background: transparent !important;
-}
+div[data-testid="stChatInput"] { background: transparent !important; }
 
 .stButton > button {
-  background: linear-gradient(180deg, #1a6fa0 0%, #145a84 100%) !important;
-  color: #f4fbff !important;
-  border: 1px solid rgba(120, 210, 255, 0.35) !important;
-  border-radius: 10px !important;
-  font-weight: 500 !important;
-  box-shadow: 0 0 16px rgba(78, 199, 255, 0.15);
-}
-.stButton > button:hover {
-  border-color: var(--cyan) !important;
-  box-shadow: 0 0 22px rgba(78, 199, 255, 0.28);
-}
-.stExpander {
-  background: rgba(8, 20, 36, 0.55) !important;
+  background: var(--bg-soft) !important;
+  color: var(--text) !important;
   border: 1px solid var(--line) !important;
-  border-radius: 10px !important;
+  border-radius: 12px !important;
+  font-weight: 500 !important;
+  box-shadow: none !important;
+}
+.stButton > button[kind="primary"],
+.stButton > button[data-testid="stBaseButton-primary"] {
+  background: #1d4f78 !important;
+  border-color: rgba(108, 182, 255, 0.35) !important;
+}
+.stButton > button:hover { border-color: var(--accent) !important; }
+.stExpander {
+  background: var(--bg-elev) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 12px !important;
 }
 hr { border-color: var(--line) !important; }
-
-a { color: var(--cyan) !important; }
+a { color: var(--accent) !important; }
 </style>
         """,
         unsafe_allow_html=True,
@@ -365,8 +329,51 @@ def _make_chat(name: str, parent_id: Optional[str] = None) -> dict:
         "id": uuid.uuid4().hex,
         "name": (name or "").strip() or "Rozmowa",
         "parent_id": parent_id,
+        "updated_at": time.time(),
         "messages": [_welcome()],
     }
+
+
+def _persist() -> None:
+    save_state(
+        CHAT_STORE,
+        st.session_state.get("chats") or [],
+        st.session_state.get("active_chat_id"),
+    )
+
+
+def _touch(chat: Optional[dict]) -> None:
+    if chat is not None:
+        chat["updated_at"] = time.time()
+
+
+def _chat_preview(chat: dict) -> str:
+    for message in reversed(chat.get("messages") or []):
+        if message.get("role") == "user" and message.get("content"):
+            text = " ".join(str(message["content"]).split())
+            return text[:72] + ("…" if len(text) > 72 else "")
+    return "Nowa rozmowa"
+
+
+def _sorted_chats() -> list[dict]:
+    return sorted(
+        st.session_state.get("chats") or [],
+        key=lambda chat: float(chat.get("updated_at") or 0),
+        reverse=True,
+    )
+
+
+def _delete_chat(chat_id: str) -> None:
+    chats = [chat for chat in st.session_state.chats if chat["id"] != chat_id]
+    if not chats:
+        chats = [_make_chat("Rozmowa 1")]
+    st.session_state.chats = chats
+    for chat in chats:
+        if chat.get("parent_id") == chat_id:
+            chat["parent_id"] = None
+    if st.session_state.get("active_chat_id") == chat_id:
+        _activate(chats[0]["id"])
+    _persist()
 
 
 def _chat_by_id(chat_id: Optional[str]) -> Optional[dict]:
@@ -399,7 +406,7 @@ def _dataset_info(api_url: str) -> dict:
     if cached.get("url") == api_url and now - cached.get("at", 0) < 60:
         return cached.get("data") or {}
     try:
-        response = requests.get(f"{api_url.rstrip('/')}/health", timeout=30)
+        response = requests.get(f"{api_url.rstrip('/')}/health", timeout=8)
         response.raise_for_status()
         data = response.json()
     except Exception as exc:
@@ -640,14 +647,24 @@ def init_state() -> None:
     if "analyst" not in st.session_state:
         st.session_state.analyst = False
     if "chats" not in st.session_state:
-        first = _make_chat("Rozmowa 1")
-        st.session_state.chats = [first]
-        st.session_state.active_chat_id = first["id"]
-        st.session_state.messages = first["messages"]
-        st.session_state.show_new_chat = False
+        saved = load_state(CHAT_STORE)
+        if saved:
+            st.session_state.chats = saved["chats"]
+            st.session_state.active_chat_id = saved["active_chat_id"]
+            st.session_state.show_new_chat = False
+            _activate(saved["active_chat_id"])
+        else:
+            first = _make_chat("Rozmowa 1")
+            st.session_state.chats = [first]
+            st.session_state.active_chat_id = first["id"]
+            st.session_state.messages = first["messages"]
+            st.session_state.show_new_chat = False
+            _persist()
     elif "messages" not in st.session_state:
         _activate(st.session_state.active_chat_id)
     for chat in st.session_state.get("chats") or []:
+        if not chat.get("messages"):
+            chat["messages"] = [_welcome()]
         for message in chat.get("messages") or []:
             if (
                 message.get("role") == "assistant"
@@ -662,33 +679,30 @@ init_state()
 
 with st.sidebar:
     st.markdown(
-        '<div class="sp-kicker">Kontrola sesji</div>',
+        """
+<div class="sp-side-brand">
+  <div class="sp-logo"></div>
+  <div>
+    <h1>Sci-Pub Agent</h1>
+    <p>Rozmowy zostają po restarcie</p>
+  </div>
+</div>
+""",
         unsafe_allow_html=True,
     )
-    st.markdown("### Parametry")
-    API_URL = st.text_input("Endpoint API", value="http://127.0.0.1:8000")
-    info = _dataset_info(API_URL)
-    if info.get("error"):
-        st.caption(f"Zbiór: {info['error']}")
-    elif info.get("status") == "ok":
-        span = info.get("trend_year_span") or info.get("year_span") or [None, None]
-        st.markdown(
-            f"**Publikacje:** {info.get('publications', '—')}  \n"
-            f"**Zakres lat:** {span[0]}–{span[1]}  \n"
-            f"**Kierunki:** {info.get('directions', '—')}"
-        )
-    st.divider()
-    if st.button("Nowy czat", use_container_width=True):
+    if st.button("Nowa rozmowa", use_container_width=True, type="primary"):
         st.session_state.show_new_chat = True
     if st.session_state.get("show_new_chat"):
-        chat_name = st.text_input("Nazwa rozmowy", value=f"Rozmowa {len(st.session_state.chats) + 1}")
         attach = st.radio("Kontekst innego czatu", ["Nie", "Tak"], horizontal=True)
         parent_id = None
         if attach == "Tak" and st.session_state.chats:
             labels = {chat["name"]: chat["id"] for chat in st.session_state.chats}
             chosen = st.selectbox("Czat źródłowy", list(labels))
             parent_id = labels[chosen]
-        if st.button("Utwórz czat", use_container_width=True):
+        with st.form("new_chat_form"):
+            chat_name = st.text_input("Nazwa rozmowy", value=f"Rozmowa {len(st.session_state.chats) + 1}")
+            submitted = st.form_submit_button("Utwórz", use_container_width=True)
+        if submitted:
             created = _make_chat(chat_name, parent_id)
             if parent_id:
                 source = _chat_by_id(parent_id)
@@ -702,61 +716,101 @@ with st.sidebar:
             st.session_state.chats.append(created)
             st.session_state.show_new_chat = False
             _activate(created["id"])
+            _persist()
             st.rerun()
-    st.markdown("### Czaty")
-    for chat in st.session_state.chats:
+        if st.button("Anuluj", use_container_width=True):
+            st.session_state.show_new_chat = False
+            st.rerun()
+    st.markdown('<div class="sp-kicker">Historia</div>', unsafe_allow_html=True)
+    for chat in _sorted_chats():
         label = chat["name"]
         source = _chat_by_id(chat.get("parent_id"))
         if source:
             label = f"{label} · {source['name']}"
         selected = chat["id"] == st.session_state.active_chat_id
-        if st.button(
+        row, delete = st.columns([4.2, 1.3])
+        if row.button(
             label,
             key=f"chat-{chat['id']}",
             use_container_width=True,
             type="primary" if selected else "secondary",
         ):
             _activate(chat["id"])
+            _persist()
+            st.rerun()
+        if delete.button("Usuń", key=f"del-{chat['id']}", use_container_width=True):
+            _delete_chat(chat["id"])
+            st.rerun()
+        st.markdown(
+            f'<div class="sp-chat-preview">{_chat_preview(chat)}</div>',
+            unsafe_allow_html=True,
+        )
+    active_chat = _chat_by_id(st.session_state.active_chat_id)
+    if active_chat:
+        new_name = st.text_input("Nazwa aktywnej rozmowy", value=active_chat["name"], key=f"rename-{active_chat['id']}")
+        if new_name.strip() and new_name.strip() != active_chat["name"]:
+            active_chat["name"] = new_name.strip()
+            _touch(active_chat)
+            _persist()
             st.rerun()
     st.divider()
-    if st.button("Status systemu", use_container_width=True):
-        try:
-            r = requests.get(f"{API_URL.rstrip('/')}/health", timeout=10)
-            st.json(r.json())
-        except Exception as exc:
-            st.error(str(exc))
-    st.caption("Model: Ollama · Indeks: Chroma + SQLite")
+    with st.expander("Ustawienia", expanded=False):
+        API_URL = st.text_input("Endpoint API", value="http://127.0.0.1:8000")
+        info = _dataset_info(API_URL)
+        if info.get("error"):
+            st.caption(f"Zbiór: {info['error']}")
+        elif info.get("status") == "ok":
+            span = info.get("trend_year_span") or info.get("year_span") or [None, None]
+            pubs = info.get("publications", "—")
+            if isinstance(pubs, int):
+                pubs = f"{pubs:,}".replace(",", " ")
+            st.markdown(
+                f'<div class="sp-stat"><span>Publikacje</span><b>{pubs}</b></div>'
+                f'<div class="sp-stat"><span>Lata</span><b>{span[0]}–{span[1]}</b></div>'
+                f'<div class="sp-stat"><span>Kierunki</span><b>{info.get("directions", "—")}</b></div>',
+                unsafe_allow_html=True,
+            )
+        if st.button("Status systemu", use_container_width=True):
+            try:
+                r = requests.get(f"{API_URL.rstrip('/')}/health", timeout=10)
+                st.json(r.json())
+            except Exception as exc:
+                st.error(str(exc))
+        model = (info or {}).get("llm_model") or "model językowy"
+        st.caption(f"{model} · Chroma + SQLite")
 
-view = st.radio(
+if "API_URL" not in globals():
+    API_URL = "http://127.0.0.1:8000"
+
+view = st.segmented_control(
     "Widok",
     ["Rozmowa", "Analityk"],
-    horizontal=True,
+    default="Rozmowa",
+    key="app_view",
     label_visibility="collapsed",
-    key="main_view",
 )
+if not view:
+    view = "Rozmowa"
 if view == "Analityk":
     _analyst_gate()
     st.stop()
 
+active = _chat_by_id(st.session_state.active_chat_id)
+source_chat = _chat_by_id(active.get("parent_id") if active else None)
+context = f"Kontekst: {source_chat['name']}" if source_chat else "Pytania o trendy, tematy i współautorstwo."
+title = active["name"] if active else "Rozmowa"
 st.markdown(
-    """
-<div class="sp-brand">
-  <div class="sp-kicker">Scientific publications · RAG agent</div>
-  <div class="sp-brand-mark">
-    <div class="sp-logo"></div>
-    <h1>Sci-Pub Agent</h1>
+    f"""
+<div class="sp-top">
+  <div>
+    <div class="sp-kicker">Rozmowa</div>
+    <h1>{title}</h1>
+    <p>{context}</p>
   </div>
-  <p>Pytania o trendy, tematy i współautorstwo w literaturze naukowej.</p>
 </div>
 """,
     unsafe_allow_html=True,
 )
-
-active = _chat_by_id(st.session_state.active_chat_id)
-source_chat = _chat_by_id(active.get("parent_id") if active else None)
-if active:
-    context = f" · kontekst: {source_chat['name']}" if source_chat else ""
-    st.markdown(f"### {active['name']}{context}")
 
 _last_assistant = next(
     (m for m in reversed(st.session_state.messages) if m["role"] == "assistant"),
@@ -794,6 +848,9 @@ def _keep_lines(text: str) -> str:
     for line in (text or "").split("\n"):
         kept.append(line.rstrip() + "  " if line.strip() else "")
     return "\n".join(kept)
+
+
+def _source_line(source: dict, index: int) -> str:
     meta = source.get("metadata") or {}
     title = meta.get("title") or source.get("id") or "—"
     year = meta.get("year")
@@ -824,6 +881,12 @@ with col_chat:
         st.session_state.messages.append(
             {"role": "user", "content": prompt, "sources": [], "chart": None}
         )
+        if active and (active.get("name") or "").startswith("Rozmowa "):
+            user_turns = [m for m in st.session_state.messages if m.get("role") == "user"]
+            if len(user_turns) == 1:
+                active["name"] = prompt.strip()[:48] or active["name"]
+        _touch(active)
+        _persist()
         st.session_state.pending_chat_id = st.session_state.active_chat_id
         st.rerun()
 
@@ -852,7 +915,7 @@ with col_chat:
                     f"{API_URL.rstrip('/')}/ask/stream",
                     json=payload,
                     stream=True,
-                    timeout=180,
+                    timeout=600,
                 ) as resp:
                     resp.raise_for_status()
                     for raw in resp.iter_lines(decode_unicode=True):
@@ -892,6 +955,8 @@ with col_chat:
                 "_user_q": question,
             }
         )
+        _touch(active)
+        _persist()
         st.rerun()
 
 if col_side is not None:
